@@ -78,7 +78,7 @@ The configuration is persisted at:
 
 When Claude Code, Codex, Gemini CLI, Antigravity CLI, or OpenCode shows a quota message such as `You've hit your limit · resets 1am (Asia/Shanghai)` or `try again at 1:35 PM`, support scheduled continue strategy:
 
-1. Infer the reset time from the most recent session messages. The parser currently recognizes phrasings such as `resets ...`, `try again at ...`, and `available again at ...`. If no explicit reset time is found, it falls back to the next local `01:00`.
+1. Infer the reset time from the most recent session messages. The parser currently recognizes phrasings such as `resets ...`, `try again at ...`, and `available again at ...` (including dated forms like `try again at Dec 14th, 2026 3:00 AM`). If no explicit reset time is found, it falls back to the next local `01:00`.
 2. Add a fixed 5-minute safety buffer on top of the inferred reset time, so the app does not fire exactly at the boundary.
 3. Open a fresh terminal window or tab.
 4. Wait until the target time.

@@ -78,7 +78,7 @@ Google 的迁移背景文档见：<https://antigravity.google/docs/gcli-migratio
 
 当 Claude Code、Codex、Gemini CLI、Antigravity CLI 或 OpenCode 出现配额提示，例如 `You've hit your limit · resets 1am (Asia/Shanghai)` 或 `try again at 1:35 PM` 时，支持定时自动继续：
 
-1. 从当前 session 的最近消息里推断 reset 时间，当前会识别 `resets ...`、`try again at ...`、`available again at ...` 等文案；如果没解析到，就回退到本地时区的下一个 `01:00`。
+1. 从当前 session 的最近消息里推断 reset 时间，当前会识别 `resets ...`、`try again at ...`、`available again at ...` 等文案（也支持 `try again at Dec 14th, 2026 3:00 AM` 这类带日期的跨天时间）；如果没解析到，就回退到本地时区的下一个 `01:00`。
 2. 在推断出的解禁时间基础上，统一再增加 5 分钟缓冲，避免踩在整点或解禁瞬间。
 3. 先打开一个新的终端窗口或 tab。
 4. 等到目标时间后，再执行“恢复会话 + 一条 `continue` prompt”的 CLI 命令。
