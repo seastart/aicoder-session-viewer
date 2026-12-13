@@ -612,13 +612,14 @@ function inferAutoContinueTime(messages: Message[], now = new Date()): number | 
     return null;
   }
 
-  const continueAt = withScheduledContinueBuffer(
-    nextLocalOccurrence(
-      rateLimitInfo.reset.hour24,
-      rateLimitInfo.reset.minute,
-      rateLimitInfo.occurredAt ?? now,
-    ),
-  ).getTime();
+  const { reset } = rateLimitInfo;
+  const base = rateLimitInfo.occurredAt ?? now;
+  // 消息带完整日期（如 "Dec 14th, 2026 3:00 AM"）时直接取该时刻；
+  // 只有钟点（如 "2:54 PM"）时才推断为基准时间之后的下一次出现。
+  const resetAt = reset.date
+    ? resolveResetDate(reset.date, reset.hour24, reset.minute, base)
+    : nextLocalOccurrence(reset.hour24, reset.minute, base);
+  const continueAt = withScheduledContinueBuffer(resetAt).getTime();
 
   // 有原始时间戳时，若该次限额对应的恢复点已经过去，就不再展示定时按钮，
   // 避免把几天前的旧 quota 错误映射成“下一次同钟点”的未来任务。
@@ -632,7 +633,7 @@ function inferAutoContinueTime(messages: Message[], now = new Date()): number | 
 function findLatestRateLimitInfo(
   messages: Message[],
 ): {
-  reset: { hour24: number; minute: number };
+  reset: ResetClock;
   occurredAt: Date | null;
 } | null {
   for (let messageIndex = messages.length - 1; messageIndex >= 0; messageIndex -= 1) {
@@ -669,11 +670,25 @@ function parseMessageTimestamp(timestamp: string | null | undefined): Date | nul
   return parsed;
 }
 
-function extractResetClock(text: string): { hour24: number; minute: number } | null {
+/** 限额消息里解析出的恢复时间 */
+interface ResetClock {
+  hour24: number;
+  minute: number;
+  /** 消息自带的日期（跨天时 Codex 会写 "Dec 14th, 2026 3:00 AM"）；month 为 0-based，year 可缺省 */
+  date?: { year: number | null; month: number; day: number };
+}
+
+const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+
+/** 可选的日期前缀："Dec 14th, 2026 " / "Dec 14 "，捕获 月、日、年 */
+const DATE_PREFIX = String.raw`(?:([a-z]{3,9})\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(?:(\d{4}),?\s+)?)?`;
+
+function extractResetClock(text: string): ResetClock | null {
+  // 捕获组统一为：1 月 / 2 日 / 3 年 / 4 时 / 5 分 / 6 am|pm
   const patterns = [
-    /resets?\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)?(?:\s*\([^)]+\))?/i,
-    /try again at\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b/i,
-    /available again at\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b/i,
+    new RegExp(String.raw`resets?\s+${DATE_PREFIX}(\d{1,2})(?::(\d{2}))?\s*(am|pm)?(?:\s*\([^)]+\))?`, "i"),
+    new RegExp(String.raw`try again at\s+${DATE_PREFIX}(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b`, "i"),
+    new RegExp(String.raw`available again at\s+${DATE_PREFIX}(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b`, "i"),
   ];
 
   for (const pattern of patterns) {
@@ -682,8 +697,9 @@ function extractResetClock(text: string): { hour24: number; minute: number } | n
       continue;
     }
 
-    const hour = Number(match[1]);
-    const minute = Number(match[2] ?? "0");
+    const [, monthName, dayText, yearText, hourText, minuteText, meridiem] = match;
+    const hour = Number(hourText);
+    const minute = Number(minuteText ?? "0");
     if (!Number.isInteger(hour) || !Number.isInteger(minute)) {
       continue;
     }
@@ -691,9 +707,22 @@ function extractResetClock(text: string): { hour24: number; minute: number } | n
       continue;
     }
 
-    const hour24 = normalizeHour(hour, match[3]?.toLowerCase());
+    const hour24 = normalizeHour(hour, meridiem?.toLowerCase());
     if (hour24 == null) {
       continue;
+    }
+
+    if (monthName) {
+      const month = MONTHS.indexOf(monthName.slice(0, 3).toLowerCase());
+      const day = Number(dayText);
+      // 月份名不认识（如 "resets in 5 ..." 之类误匹配）时退回仅钟点
+      if (month >= 0 && day >= 1 && day <= 31) {
+        return {
+          hour24,
+          minute,
+          date: { year: yearText ? Number(yearText) : null, month, day },
+        };
+      }
     }
 
     return { hour24, minute };
@@ -740,6 +769,20 @@ function normalizeHour(hour: number, meridiem?: string): number | null {
   }
 
   return hour >= 0 && hour <= 23 ? hour : null;
+}
+
+/** 按消息给出的日期构造本地时间；缺年份时取基准年，若因此落到过去太久则顺延一年（跨年场景） */
+function resolveResetDate(
+  date: NonNullable<ResetClock["date"]>,
+  hour: number,
+  minute: number,
+  base: Date,
+): Date {
+  const target = new Date(date.year ?? base.getFullYear(), date.month, date.day, hour, minute, 0, 0);
+  if (date.year == null && target.getTime() < base.getTime() - 24 * 60 * 60 * 1000) {
+    target.setFullYear(target.getFullYear() + 1);
+  }
+  return target;
 }
 
 function nextLocalOccurrence(hour: number, minute: number, now: Date): Date {
