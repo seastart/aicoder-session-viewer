@@ -197,6 +197,10 @@ impl CodexProvider {
                         "error" => {
                             msg_count += 1;
                         }
+                        // Codex ≥0.147：错误（如限额）挂在 task_complete.error 上
+                        "task_complete" if task_complete_error(&payload).is_some() => {
+                            msg_count += 1;
+                        }
                         "token_count" => {
                             if let Some(total) = payload
                                 .get("info")
@@ -319,12 +323,29 @@ impl CodexProvider {
                         }
 
                         // 错误消息（限流、服务异常等）→ 作为 System 消息展示
-                        "error" => {
-                            let text = payload
-                                .get("message")
-                                .and_then(|m| m.as_str())
-                                .unwrap_or("Unknown error")
-                                .to_string();
+                        // ≤0.146：独立的 event_msg.error；≥0.147：挂在 task_complete.error 上
+                        "error" | "task_complete" => {
+                            let text = if payload_type == "error" {
+                                payload
+                                    .get("message")
+                                    .and_then(|m| m.as_str())
+                                    .unwrap_or("Unknown error")
+                                    .to_string()
+                            } else {
+                                match task_complete_error(&payload) {
+                                    Some(text) => text.to_string(),
+                                    None => continue, // 正常结束的 turn 不产生消息
+                                }
+                            };
+
+                            // 防御：若两种格式同时写入同一错误，避免重复展示
+                            let is_duplicate = messages.last().is_some_and(|m| {
+                                m.role == Role::System
+                                    && matches!(m.content.as_slice(), [ContentBlock::Text { text: t }] if *t == text)
+                            });
+                            if is_duplicate {
+                                continue;
+                            }
 
                             messages.push(Message {
                                 id: format!("codex-{}", msg_index),
@@ -771,6 +792,16 @@ impl CodexProvider {
 
 /// 用户消息的记录来源
 ///
+/// 提取 Codex ≥0.147 `event_msg.task_complete` 中的错误信息（如 usage limit）。
+/// 正常完成的 turn 没有 `error` 字段，返回 None。
+fn task_complete_error(payload: &serde_json::Value) -> Option<&str> {
+    payload
+        .get("error")
+        .and_then(|e| e.get("message"))
+        .and_then(|m| m.as_str())
+        .filter(|s| !s.is_empty())
+}
+
 /// Codex ≤0.146 用 `event_msg.user_message`，≥0.147 改用 `event_msg.item_completed`
 /// 中的 `UserMessage`。同一文件只会用其中一种；这里锁定先出现的那一种，
 /// 万一将来两者并存也不会把同一条用户消息解析两次。
@@ -1083,5 +1114,30 @@ mod tests {
             })
             .unwrap();
         assert_eq!(result, "a.txt\n");
+    }
+
+    /// Codex ≥0.147：限额错误挂在 task_complete.error 上，应解析为 System 消息，
+    /// 正常结束的 task_complete 不产生消息；新旧两种错误同时出现时不重复展示。
+    #[test]
+    fn task_complete_error_becomes_system_message() {
+        let jsonl = r#"{"timestamp":"2026-12-12T03:32:55.090Z","type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","content":[{"type":"text","text":"发"}]}}}
+{"timestamp":"2026-12-12T03:32:55.200Z","type":"event_msg","payload":{"type":"task_complete","last_agent_message":"ok"}}
+{"timestamp":"2026-12-12T03:32:55.300Z","type":"event_msg","payload":{"type":"error","message":"dup limit"}}
+{"timestamp":"2026-12-12T03:32:55.310Z","type":"event_msg","payload":{"type":"task_complete","error":{"message":"dup limit"}}}
+{"timestamp":"2026-12-12T03:32:55.423Z","type":"event_msg","payload":{"type":"task_complete","error":{"message":"You've hit your usage limit. try again at 2:54 PM.","codex_error_info":"usage_limit_exceeded"}}}
+"#;
+        let (messages, _) = parse_fixture("codex-test-task-complete-error.jsonl", jsonl);
+        let systems: Vec<_> = messages
+            .iter()
+            .filter(|m| m.role == Role::System)
+            .filter_map(|m| match m.content.as_slice() {
+                [ContentBlock::Text { text }] => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            systems,
+            vec!["dup limit", "You've hit your usage limit. try again at 2:54 PM."]
+        );
     }
 }
